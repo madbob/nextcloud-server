@@ -157,6 +157,70 @@ class CustomPropertiesBackendTest extends TestCase {
 		$backend->propFind('foo_bar_path_1337_0', $propFind);
 	}
 
+	private function propFindCard(CustomPropertiesBackend $backend, string $path): array {
+		$propFind = $this->createMock(PropFind::class);
+		$propFind->method('get404Properties')
+			->willReturn(['{abc}def']);
+		$propFind->method('getRequestedProperties')
+			->willReturn(['{DAV:}getetag', '{abc}def']);
+
+		$setProps = [];
+		$propFind->method('set')
+			->willReturnCallback(function ($name, $value) use (&$setProps): void {
+				$setProps[$name] = $value;
+			});
+
+		$backend->propFind($path, $propFind);
+		return $setProps;
+	}
+
+	public function testPreloadCardPropertiesFetchesAllPathsAtOnce(): void {
+		$this->tree->method('getNodeForPath')
+			->willReturn($this->createMock(INode::class));
+
+		$card1 = 'addressbooks/users/dummy_user_42/contacts/card1.vcf';
+		$card2 = 'addressbooks/users/dummy_user_42/contacts/card2.vcf';
+		$card3 = 'addressbooks/users/dummy_user_42/contacts/card3.vcf';
+		$this->insertProps('dummy_user_42', $card1, ['{abc}def' => 'one']);
+		$this->insertProps('dummy_user_42', $card2, ['{abc}def' => 'two']);
+		$this->insertProps('other_user', $card3, ['{abc}def' => 'other']);
+
+		$this->backend->preloadCardProperties([$card1, $card2, $card3], ['{DAV:}getetag', '{abc}def']);
+
+		$this->assertEquals(['{abc}def' => 'one'], $this->propFindCard($this->backend, $card1));
+
+		// The first lookup must have loaded the other announced paths too
+		$query = $this->dbConnection->getQueryBuilder();
+		$query->delete('properties')->executeStatement();
+
+		$this->assertEquals(['{abc}def' => 'two'], $this->propFindCard($this->backend, $card2));
+		$this->assertEquals([], $this->propFindCard($this->backend, $card3));
+	}
+
+	public function testPreloadCardPropertiesSkippedWithoutAllowedProperties(): void {
+		$this->tree->method('getNodeForPath')
+			->willReturn($this->createMock(INode::class));
+
+		$propertyMapper = $this->createMock(PropertyMapper::class);
+		$propertyMapper->expects($this->never())
+			->method('findPropertiesByPathsAndUsers');
+		$backend = new CustomPropertiesBackend(
+			$this->server,
+			$this->tree,
+			$this->dbConnection,
+			$this->user,
+			$propertyMapper,
+			$this->defaultCalendarValidator,
+		);
+
+		$card = 'addressbooks/users/dummy_user_42/contacts/card1.vcf';
+		$this->insertProps('dummy_user_42', $card, ['{abc}def' => 'one']);
+
+		$backend->preloadCardProperties([$card], ['{DAV:}getetag', '{DAV:}getcontenttype']);
+
+		$this->assertEquals(['{abc}def' => 'one'], $this->propFindCard($backend, $card));
+	}
+
 	public function testPropFindCalendarCall(): void {
 		$this->tree->method('getNodeForPath')
 			->willReturn($this->createMock(Calendar::class));
