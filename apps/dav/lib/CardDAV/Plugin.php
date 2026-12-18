@@ -102,8 +102,19 @@ class Plugin extends \Sabre\CardDAV\Plugin {
 			}
 		}
 
-		$result = [];
+		$hrefs = [];
 		foreach ($validNodes as $validNode) {
+			if ($depth === 0) {
+				$hrefs[] = $this->server->getRequestUri();
+			} else {
+				$hrefs[] = $this->server->getRequestUri() . '/' . $validNode->getName();
+			}
+		}
+
+		$this->server->emit('preloadCardProperties', [$hrefs, $report->properties]);
+
+		$result = [];
+		foreach ($validNodes as $index => $validNode) {
 			$contentType = $report->contentType;
 			// we theoretically support versions  3.0 and 4.0 so $vcardType should be dyncamic depending on the node
 			if (method_exists($validNode, 'getVersion') && $validNode->getVersion()) {
@@ -114,14 +125,8 @@ class Plugin extends \Sabre\CardDAV\Plugin {
 			$vcardType = $this->negotiateVCard(
 				$contentType
 			);
-			if ($depth === 0) {
-				$href = $this->server->getRequestUri();
-			} else {
-				$href = $this->server->getRequestUri() . '/' . $validNode->getName();
-			}
-
 			/** @psalm-suppress DeprecatedMethod */
-			[$props] = $this->server->getPropertiesForPath($href, $report->properties, 0);
+			[$props] = $this->server->getPropertiesForPath($hrefs[$index], $report->properties, 0);
 
 			if (isset($props[200]['{' . self::NS_CARDDAV . '}address-data'])) {
 				$props[200]['{' . self::NS_CARDDAV . '}address-data'] = $this->convertVCard(

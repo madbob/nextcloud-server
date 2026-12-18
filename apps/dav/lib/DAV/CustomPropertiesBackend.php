@@ -176,6 +176,11 @@ class CustomPropertiesBackend implements BackendInterface {
 	 */
 	private array $userCache = [];
 	private array $publishedCache = [];
+	/**
+	 * Paths announced for preloading, fetched together on the first cache miss
+	 * @var array<string, true>
+	 */
+	private array $pendingPreloadPaths = [];
 	private XmlService $xmlService;
 
 	/**
@@ -194,6 +199,26 @@ class CustomPropertiesBackend implements BackendInterface {
 			$this->xmlService->elementMap,
 			self::COMPLEX_XML_ELEMENT_MAP,
 		);
+		$this->server->on('preloadCardProperties', $this->preloadCardProperties(...));
+	}
+
+	/**
+	 * Announces the paths of cards whose properties are about to be fetched,
+	 * so they can be loaded with a single query
+	 *
+	 * @param string[] $paths
+	 * @param string[] $requestedProperties
+	 */
+	public function preloadCardProperties(array $paths, array $requestedProperties): void {
+		if (empty(array_filter($requestedProperties, $this->isPropertyAllowed(...)))) {
+			return;
+		}
+
+		foreach ($paths as $path) {
+			if (!isset($this->userCache[$path])) {
+				$this->pendingPreloadPaths[$path] = true;
+			}
+		}
 	}
 
 	/**
@@ -533,6 +558,11 @@ class CustomPropertiesBackend implements BackendInterface {
 			return $this->userCache[$path];
 		}
 
+		if (isset($this->pendingPreloadPaths[$path])) {
+			$this->loadPendingPreloadPaths();
+			return $this->userCache[$path];
+		}
+
 		$props = [];
 
 		$qb = $this->connection->getQueryBuilder();
@@ -561,6 +591,26 @@ class CustomPropertiesBackend implements BackendInterface {
 
 		$this->userCache[$path] = $props;
 		return $props;
+	}
+
+	private function loadPendingPreloadPaths(): void {
+		$pathsByDbPath = [];
+		foreach (array_keys($this->pendingPreloadPaths) as $path) {
+			$pathsByDbPath[$this->formatPath($path)][] = $path;
+			$this->userCache[$path] = [];
+		}
+		$this->pendingPreloadPaths = [];
+
+		$uid = $this->user->getUID();
+		foreach (array_chunk(array_keys($pathsByDbPath), IQueryBuilder::MAX_IN_PARAMETERS) as $chunk) {
+			$properties = $this->propertyMapper->findPropertiesByPathsAndUsers([$uid => $chunk]);
+			foreach ($properties as $property) {
+				$value = $this->decodeValueFromDatabase($property->getPropertyvalue(), $property->getValuetype());
+				foreach ($pathsByDbPath[$property->getPropertypath()] as $path) {
+					$this->userCache[$path][$property->getPropertyname()] = $value;
+				}
+			}
+		}
 	}
 
 	private function isPropertyDefaultValue(string $name, mixed $value): bool {
